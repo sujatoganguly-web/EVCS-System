@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Selected EVCS</title>
+
+<style>
+body{
+margin:0;
+font-family:Arial;
+display:flex;
+height:100vh;
+}
+
+#mapPanel{flex:2;}
+#map{height:100%;}
+
+#detailsPanel{
+flex:1;
+background:#f4f4f4;
+padding:15px;
+overflow:auto;
+}
+
+.infoBox{
+background:#fff;
+padding:10px;
+margin-bottom:12px;
+border-radius:8px;
+box-shadow:0 2px 6px rgba(0,0,0,.2);
+}
+
+.portRow{
+display:grid;
+grid-template-columns:80px 120px 160px 120px;
+gap:6px;
+align-items:center;
+margin:6px 0;
+}
+
+select,input{
+padding:4px;
+width:100%;
+}
+
+button{
+padding:8px 12px;
+margin-top:10px;
+background:#007bff;
+color:white;
+border:none;
+border-radius:6px;
+cursor:pointer;
+}
+
+.badge{
+padding:3px 8px;
+border-radius:6px;
+color:#fff;
+font-size:12px;
+margin-left:6px;
+}
+
+.green{background:#28a745;}
+.red{background:#dc3545;}
+.grey{background:#6c757d;}
+.light{background:#adb5bd;}
+</style>
+</head>
+
+<body>
+
+<div id="mapPanel">
+<div id="map"></div>
+</div>
+
+<div id="detailsPanel">
+
+<h2>Charging Station Details</h2>
+<div id="stationDetails"></div>
+
+<div class="infoBox">
+
+<h3>Port Configuration</h3>
+
+<div class="portRow">
+<b>Port</b>
+<b>Status</b>
+<b>Charger Type</b>
+<b>Tariff</b>
+</div>
+
+<div id="portsContainer"></div>
+
+<button onclick="saveEVCSData()">
+Save EVCS Data
+</button>
+
+</div>
+
+</div>
+
+<script>
+
+let map, marker, evcs;
+
+/* ================= INIT MAP ================= */
+
+function initMap(){
+
+evcs =
+JSON.parse(localStorage.getItem("selectedEVCS"));
+
+const pos = evcs ?
+{lat:evcs.lat,lng:evcs.lng} :
+{lat:22,lng:80};
+
+map = new google.maps.Map(
+document.getElementById("map"),
+{zoom:17,center:pos}
+);
+
+marker = new google.maps.Marker({
+map,position:pos
+});
+
+if(evcs){
+stationDetails.innerHTML=`
+<div class="infoBox">
+<b>${evcs.name}</b><br>
+${evcs.vicinity}<br>
+Lat:${evcs.lat}<br>
+Lng:${evcs.lng}
+</div>
+`;
+}
+
+createPortDropdowns();
+}
+
+/* ================= CREATE PORT UI ================= */
+
+function createPortDropdowns(){
+
+for(let i=1;i<=6;i++){
+
+const row=document.createElement("div");
+row.className="portRow";
+
+row.innerHTML=`
+
+<div>Port ${i}</div>
+
+<select id="status_${i}">
+<option value="">Not Set</option>
+<option>Available</option>
+<option>Busy</option>
+<option>Offline</option>
+</select>
+
+<select id="charger_${i}">
+<option value="">Not Set</option>
+<option>CCS2</option>
+<option>CHAdeMO</option>
+<option>Type 2 AC</option>
+<option>Bharat AC-001</option>
+<option>Bharat DC-001</option>
+<option>GB/T</option>
+<option>Tesla Supercharger</option>
+</select>
+
+<input type="number"
+placeholder="₹ / kWh"
+id="tariff_${i}">
+`;
+
+portsContainer.appendChild(row);
+}
+}
+
+/* ================= SAVE PORT-WISE DATA ================= */
+
+function saveEVCSData(){
+
+let portsData={};
+
+/* LOOP ALL PORTS */
+
+for(let i=1;i<=6;i++){
+
+let status=
+document.getElementById("status_"+i).value
+||"Not Set";
+
+let charger=
+document.getElementById("charger_"+i).value
+||"Not Set";
+
+let tariff=
+parseFloat(
+document.getElementById("tariff_"+i).value
+)||0;
+
+/* BUILD OBJECT */
+
+portsData["Port "+i]={
+
+status:status,
+charger:charger,
+tariff:tariff
+
+};
+
+}
+
+/* FINAL SAVE */
+
+const finalData={
+
+ports:portsData
+
+};
+
+localStorage.setItem(
+"savedEVCS_"+evcs.name,
+JSON.stringify(finalData)
+);
+
+alert("Port-wise EVCS Data Saved");
+
+}
+
+</script>
+
+<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBI75kCdx4hQsTpdO4gh3mvF7o5l5Nyqqk&callback=initMap"></script>
+
+</body>
+</html>

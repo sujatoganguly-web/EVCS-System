@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>EV Navigation + Traffic + Energy + EVCS</title>
+<meta charset="utf-8"/>
+
+<style>
+html,body{height:100%;margin:0;font-family:Arial;}
+#controls{padding:6px;background:#fff;border-bottom:1px solid #ccc;}
+#map{height:calc(100vh - 80px);}
+input,button{margin:3px;padding:6px;}
+
+.floatingPanel{
+position:absolute;
+background:#fff;
+border-radius:8px;
+box-shadow:0 4px 12px rgba(0,0,0,.3);
+z-index:1000;
+
+/* Makes panel taller */
+max-height:75vh;
+
+/* Prevents cutting */
+overflow:hidden;
+
+/* Keep JS control */
+display:none;
+}
+
+.panelHeader{
+background:#1a73e8;color:#fff;padding:8px;
+font-weight:bold;display:flex;
+justify-content:space-between;
+align-items:center;
+cursor:move;
+}
+
+.panelBody{
+max-height:65vh;
+overflow-y:auto;
+font-size:12px;
+padding:8px;
+}
+
+/* ===== COLLAPSIBLE ADDITION ===== */
+.collapsed .panelBody{display:none;}
+.toggleBtn{
+cursor:pointer;
+margin-left:10px;
+font-weight:bold;
+}
+/* ================================= */
+
+table{width:100%;border-collapse:collapse;font-size:12px;}
+th,td{border:1px solid #ccc;padding:6px;}
+th{background:#f0f0f0;position:sticky;top:0;}
+
+.panelItem{
+padding:6px;border-bottom:1px solid #ddd;
+cursor:pointer;
+}
+.panelItem:hover{background:#f1f8ff;}
+
+.gm-instruction b{font-weight:bold;}
+</style>
+</head>
+
+<body>
+
+<!-- ================= CONTROLS ================= -->
+<div id="controls">
+<input id="source" placeholder="Enter source">
+<input id="destination" placeholder="Enter destination">
+<input id="soc" type="number" value="100">
+
+<button onclick="useCurrentLocation()">
+Use My Current Location
+</button>
+
+<button onclick="showRoute()">Show Route</button>
+
+<button onclick="showEVCSAlongRoute()">
+Show EV Charging Along Route
+</button>
+</div>
+
+<div id="map"></div>
+
+<!-- ================= SEGMENT PANEL ================= -->
+<div id="segmentPanel" class="floatingPanel"
+style="top:120px;right:10px;width:520px;">
+
+<div class="panelHeader"
+onmousedown="startDrag(event,this.parentElement)"
+onclick="togglePanel(this)">
+
+Direction-wise Energy & SoC
+<span class="toggleBtn">▼</span>
+
+</div>
+
+<div class="panelBody" id="segmentList"></div>
+</div>
+
+<!-- ================= EVCS PANEL ================= -->
+<div id="evcsPanel" class="floatingPanel"
+style="top:120px;left:10px;width:440px;">
+
+<!-- 🔧 EDIT 1 START — Removed auto-collapse toggle -->
+<div class="panelHeader"
+onmousedown="startDrag(event,this.parentElement)">
+<!-- onclick="togglePanel(this)" REMOVED -->
+<!-- 🔧 EDIT 1 END -->
+
+EV Charging Stations
+<span class="toggleBtn">▼</span>
+
+</div>
+
+<div class="panelBody" id="evcsList"></div>
+</div>
+
+<script>
+
+/* =========================================================
+   GLOBALS
+========================================================= */
+let map,directionsService,directionsRenderer,
+trafficLayer,infoWindow;
+
+let routePolyline=[];
+let evcsMarkers=[];
+let seenPlaceIds=new Set();
+
+let rerouteDone=false;
+let lowSoCPolyline=null;
+
+const ENERGY_PER_KM=0.2;
+const BATTERY_CAPACITY=50;
+
+/* =========================================================
+   OWNER DATA — SCHEMA 1
+========================================================= */
+function getSavedEVCSData(name){
+const d=localStorage.getItem("savedEVCS_"+name);
+return d?JSON.parse(d):null;
+}
+
+function countAvailablePorts(ports){
+if(!ports) return 0;
+let c=0;
+for(let p in ports)
+if(ports[p]==="Available") c++;
+return c;
+}
+/* =========================================================
+   MAP INIT  (UNCHANGED — AUTOCOMPLETE SAFE)
+========================================================= */
+function initMap(){
+
+map=new google.maps.Map(
+document.getElementById("map"),
+{center:{lat:22,lng:80},zoom:6}
+);
+
+directionsService=
+new google.maps.DirectionsService();
+
+directionsRenderer=
+new google.maps.DirectionsRenderer({map});
+
+trafficLayer=
+new google.maps.TrafficLayer();
+
+infoWindow=
+new google.maps.InfoWindow();
+
+/* Autocomplete intact */
+new google.maps.places.Autocomplete(
+document.getElementById("source")
+);
+
+new google.maps.places.Autocomplete(
+document.getElementById("destination")
+);
+}
+
+/* =========================================================
+   LIVE LOCATION
+========================================================= */
+function useCurrentLocation(){
+
+navigator.geolocation.getCurrentPosition(p=>{
+
+source.value=
+`${p.coords.latitude},${p.coords.longitude}`;
+
+map.setCenter({
+lat:p.coords.latitude,
+lng:p.coords.longitude
+});
+
+map.setZoom(14);
+
+});
+}
+
+/* =========================================================
+   ROUTE ENGINE
+========================================================= */
+function showRoute(){
+
+rerouteDone=false;
+if(lowSoCPolyline)
+lowSoCPolyline.setMap(null);
+
+directionsService.route({
+
+origin:source.value,
+destination:destination.value,
+travelMode:"DRIVING",
+
+drivingOptions:{
+departureTime:new Date(),
+trafficModel:"bestguess"
+}
+
+},(res,st)=>{
+
+if(st!=="OK"){alert(st);return;}
+
+directionsRenderer.setDirections(res);
+trafficLayer.setMap(map);
+
+routePolyline=
+res.routes[0].overview_path;
+
+buildSegmentTable(res.routes[0]);
+
+});
+}
+
+/* =========================================================
+   SEGMENT NAVIGATION + ENERGY + TRAFFIC
+========================================================= */
+function buildSegmentTable(route){
+
+const leg=route.legs[0];
+const steps=leg.steps;
+
+const routeTF=
+leg.duration_in_traffic
+?leg.duration_in_traffic.value/
+ leg.duration.value
+:1;
+
+let soc=parseFloat(
+document.getElementById("soc").value
+);
+
+let html=`
+<table>
+<tr>
+<th>#</th>
+<th>Turn</th>
+<th>Dist (km)</th>
+<th>Traffic</th>
+<th>Energy (kWh)</th>
+<th>SoC (%)</th>
+</tr>`;
+
+steps.forEach((s,i)=>{
+
+const km=s.distance.value/1000;
+
+const localFactor=
+km<0.5?1.3:
+km<1.5?1.15:
+0.95;
+
+const tf=routeTF*localFactor;
+
+const energy=
+km*ENERGY_PER_KM*tf;
+
+soc-=(energy/BATTERY_CAPACITY)*100;
+soc=Math.max(0,soc);
+
+const instructionText=
+(s.html_instructions&&
+ s.html_instructions.trim())
+?s.html_instructions
+:(s.instructions
+ ?s.instructions
+ :(s.maneuver
+   ?s.maneuver.replace(/_/g," ")
+   :"Continue straight"));
+
+const traffic=
+tf>1.4?"Heavy":
+tf>1.1?"Moderate":
+"Light";
+
+if(soc<30 && !rerouteDone){
+rerouteDone=true;
+promptRerouteToNearestEVCS(
+s.end_location
+);
+}
+
+html+=`
+<tr>
+<td>${i+1}</td>
+<td class="gm-instruction">
+${instructionText}
+</td>
+<td>${km.toFixed(2)}</td>
+<td>${traffic}</td>
+<td>${energy.toFixed(2)}</td>
+<td>${soc.toFixed(1)}</td>
+</tr>`;
+});
+
+html+="</table>";
+
+segmentList.innerHTML=html;
+segmentPanel.style.display="block";
+}
+
+/* =========================================================
+   LOW SOC REROUTING
+========================================================= */
+function promptRerouteToNearestEVCS(point){
+
+const ps=
+new google.maps.places.PlacesService(map);
+
+ps.nearbySearch({
+
+location:point,
+radius:10000,
+keyword:
+"electric vehicle charging station"
+
+},(res,st)=>{
+
+if(st!=="OK"||!res.length)
+return;
+
+const evcs=res[0];
+
+directionsService.route({
+
+origin:point,
+destination:evcs.geometry.location,
+travelMode:"DRIVING"
+
+},(r,s)=>{
+
+if(s!=="OK") return;
+
+lowSoCPolyline=
+new google.maps.Polyline({
+
+path:r.routes[0].overview_path,
+map,
+strokeColor:"#ff0000",
+strokeOpacity:1,
+strokeWeight:5
+
+});
+
+});
+});
+}
+/* =========================================================
+   EVCS DISCOVERY + OWNER DATA
+========================================================= */
+function showEVCSAlongRoute(){
+
+if(!routePolyline.length){
+alert("Show route first");
+return;
+}
+
+evcsMarkers.forEach(
+m=>m.setMap(null)
+);
+
+evcsMarkers=[];
+seenPlaceIds.clear();
+evcsList.innerHTML="";
+
+const ps=
+new google.maps.places.PlacesService(map);
+
+routePolyline.forEach(p=>{
+
+ps.nearbySearch({
+
+location:p,
+radius:8000,
+keyword:
+"electric vehicle charging station"
+
+},(res,st)=>{
+
+if(st!=="OK") return;
+
+res.forEach(place=>{
+
+if(seenPlaceIds
+.has(place.place_id))
+return;
+
+seenPlaceIds
+.add(place.place_id);
+
+const saved=
+getSavedEVCSData(
+place.name
+);
+
+let tariff="Not Set";
+let charger="Not Set";
+let ports=0;
+
+if(saved){
+tariff=saved.tariff;
+charger=saved.charger;
+ports=
+countAvailablePorts(
+saved.ports
+);
+}
+
+const html=`
+<b>${place.name}</b><br>
+${place.vicinity}<br>
+Tariff → ₹${tariff}/kWh<br>
+Charger → ${charger}<br>
+Available Ports → ${ports}
+`;
+
+const marker=
+new google.maps.Marker({
+map,
+position:
+place.geometry.location,
+icon:
+"https://maps.google.com/mapfiles/ms/icons/green-dot.png"
+});
+
+evcsMarkers.push(marker);
+
+marker.addListener("click",()=>{
+
+/* ==============================
+   1️⃣ Highlight station on map
+============================== */
+
+map.panTo(
+place.geometry.location
+);
+
+map.setZoom(15);
+
+/* ==============================
+   2️⃣ Draw route from source
+============================== */
+
+const ds =
+new google.maps.DirectionsService();
+
+const dr =
+new google.maps.DirectionsRenderer({
+map,
+polylineOptions:{
+strokeColor:"#00bcd4",
+strokeWeight:6
+}
+});
+
+/* Get source location */
+
+const sourceLoc =
+document.getElementById("source").value;
+
+/* Request route */
+
+ds.route({
+
+origin:sourceLoc,
+
+destination:
+place.geometry.location,
+
+travelMode:"DRIVING"
+
+},(res,st)=>{
+
+if(st!=="OK"){
+alert("Route failed");
+return;
+}
+
+/* Render route */
+
+dr.setDirections(res);
+
+/* ==============================
+   3️⃣ Extract distance + time
+============================== */
+
+const leg =
+res.routes[0].legs[0];
+
+const distanceText =
+leg.distance.text;
+
+const durationText =
+leg.duration.text;
+
+/* ==============================
+   4️⃣ Build popup content
+============================== */
+
+const content = `
+
+<b>${place.name}</b><br>
+${place.vicinity}<br><br>
+
+Distance → ${distanceText}<br>
+Travel Time → ${durationText}<br>
+
+Tariff → ₹${tariff}/kWh<br>
+Charger → ${charger}<br>
+Available Ports → ${ports}
+
+`;
+
+/* Show popup */
+
+infoWindow.setContent(content);
+infoWindow.open(map,marker);
+
+});
+
+/* ==============================
+   5️⃣ Store station selection
+============================== */
+
+localStorage.setItem(
+"selectedEVCS",
+JSON.stringify({
+name:place.name,
+vicinity:place.vicinity,
+lat:place.geometry.location.lat(),
+lng:place.geometry.location.lng()
+})
+);
+/* 🔧 OPEN EVCS VIEW TAB */
+
+window.open(
+"evcs_view.html",
+"_blank"
+);
+
+localStorage.setItem(
+"routeSource",
+sourceLoc
+);
+
+});
+
+/* Panel list item */
+
+const div=
+document.createElement("div");
+
+div.className="panelItem";
+div.innerHTML=html;
+
+div.onclick=()=>{
+google.maps.event
+.trigger(marker,"click");
+};
+
+evcsList.appendChild(div);
+
+});
+});
+});
+
+/* 🔧 EDIT 2 START — Force panel expanded */
+
+evcsPanel.style.display="block";
+evcsPanel.classList.remove("collapsed");
+
+/* 🔧 EDIT 2 END */
+
+}
+
+/* =========================================================
+   COLLAPSIBLE FUNCTION
+========================================================= */
+function togglePanel(header){
+
+const panel=
+header.parentElement;
+
+panel.classList
+.toggle("collapsed");
+
+const icon=
+header.querySelector(".toggleBtn");
+
+icon.textContent=
+panel.classList
+.contains("collapsed")
+?"▲":"▼";
+}
+
+/* =========================================================
+   PANEL DRAG
+========================================================= */
+function startDrag(e,panel){
+
+const r=
+panel.getBoundingClientRect();
+
+const ox=e.clientX-r.left;
+const oy=e.clientY-r.top;
+
+function move(ev){
+
+panel.style.left=
+(ev.clientX-ox)+"px";
+
+panel.style.top=
+(ev.clientY-oy)+"px";
+}
+
+function stop(){
+
+document
+.removeEventListener(
+"mousemove",move);
+
+document
+.removeEventListener(
+"mouseup",stop);
+}
+
+document
+.addEventListener(
+"mousemove",move);
+
+document
+.addEventListener(
+"mouseup",stop);
+}
+
+</script>
+
+<script
+src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBI75kCdx4hQsTpdO4gh3mvF7o5l5Nyqqk&libraries=places,geometry&callback=initMap"
+async defer>
+</script>
+
+</body>
+</html>

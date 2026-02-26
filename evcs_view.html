@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+
+<html>
+<head>
+<meta charset="UTF-8">
+<title>EVCS Navigation View</title>
+
+<style>
+html,body{
+height:100%;
+margin:0;
+font-family:Arial;
+}
+
+#map{
+height:100%;
+}
+
+.floatingPanel{
+position:absolute;
+background:#fff;
+border-radius:8px;
+box-shadow:0 4px 12px rgba(0,0,0,.3);
+z-index:1000;
+width:420px;
+top:20px;
+right:20px;
+}
+
+.panelHeader{
+background:#1a73e8;
+color:#fff;
+padding:10px;
+font-weight:bold;
+}
+
+.panelBody{
+max-height:65vh;
+overflow-y:auto;
+padding:8px;
+font-size:13px;
+}
+
+/* PORT CARDS */
+
+.portCard{
+border:1px solid #ccc;
+padding:8px;
+margin-bottom:8px;
+border-radius:6px;
+background:#fafafa;
+}
+
+.badge{
+padding:3px 8px;
+border-radius:6px;
+color:#fff;
+font-size:11px;
+margin-left:6px;
+}
+
+.green{background:#28a745;}
+.red{background:#dc3545;}
+.grey{background:#6c757d;}
+.light{background:#adb5bd;}
+/* ===== COLLAPSIBLE PANEL ===== */
+
+.collapsed .panelBody{
+display:none;
+}
+
+.toggleBtn{
+cursor:pointer;
+margin-left:10px;
+font-weight:bold;
+}
+
+
+/* 🔧 ADDED TABLE STYLE */
+
+table{
+width:100%;
+border-collapse:collapse;
+font-size:12px;
+margin-top:10px;
+}
+th,td{
+border:1px solid #ccc;
+padding:6px;
+}
+th{background:#f0f0f0;}
+</style>
+
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div class="floatingPanel">
+
+<div class="panelHeader"
+onmousedown="startDrag(event,this.parentElement)"
+onclick="togglePanel(this)">
+
+EVCS Navigation + Station Information
+<span class="toggleBtn">      ▼</span>
+
+</div>
+
+
+<div class="panelBody">
+
+<div id="stationInfo"></div>
+
+<!-- 🔧 ADDED TRIP SUMMARY -->
+
+<div id="tripSummary"></div>
+
+<!-- 🔧 ADDED NAVIGATION TABLE -->
+
+<div id="navTable"></div>
+
+</div>
+
+</div>
+
+<script>
+
+let map,ds,dr;
+
+/* 🔧 ENERGY CONSTANT */
+const ENERGY_PER_KM=0.2;
+const BATTERY_CAPACITY=50;
+
+/* ================= INIT ================= */
+
+function initMap(){
+
+const evcs=
+JSON.parse(localStorage.getItem("selectedEVCS"));
+
+const source=
+localStorage.getItem("routeSource");
+
+/* MAP */
+
+map=new google.maps.Map(
+document.getElementById("map"),
+{
+center:{lat:evcs.lat,lng:evcs.lng},
+zoom:14
+}
+);
+
+/* 🔧 ROUTE SERVICES */
+
+ds=new google.maps.DirectionsService();
+dr=new google.maps.DirectionsRenderer({map});
+
+/* ROUTE REQUEST */
+
+ds.route({
+
+origin:source,
+destination:{
+lat:evcs.lat,
+lng:evcs.lng
+},
+travelMode:"DRIVING"
+
+},(res,st)=>{
+
+if(st!=="OK") return;
+
+dr.setDirections(res);
+
+/* 🔧 DISTANCE + TIME */
+
+const leg=res.routes[0].legs[0];
+
+const distanceText=leg.distance.text;
+const durationText=leg.duration.text;
+
+/* 🔧 ENERGY */
+
+const km=leg.distance.value/1000;
+const energyNeeded=km*ENERGY_PER_KM;
+
+/* DISPLAY SUMMARY */
+
+tripSummary.innerHTML=`
+
+<hr>
+
+<b>Trip Summary</b><br><br>
+
+Distance → ${distanceText}<br>
+Travel Time → ${durationText}<br>
+Energy Needed → ${energyNeeded.toFixed(2)} kWh
+
+<hr>
+`;
+
+/* 🔧 NAVIGATION TABLE */
+
+buildNavTable(res.routes[0]);
+
+});
+
+loadStationInfo(evcs);
+
+}
+
+/* ================= NAV TABLE ================= */
+
+function buildNavTable(route){
+
+const steps=route.legs[0].steps;
+
+let soc=100;
+
+let html=`
+
+<b>Navigation & Energy</b>
+
+<table>
+<tr>
+<th>#</th>
+<th>Instruction</th>
+<th>Dist (km)</th>
+<th>Energy</th>
+<th>SoC</th>
+</tr>
+`;
+
+steps.forEach((s,i)=>{
+
+const km=s.distance.value/1000;
+const energy=km*ENERGY_PER_KM;
+/* 🔧 USER.HTML STYLE INSTRUCTION PARSER */
+
+const instructionText=
+(s.html_instructions &&
+ s.html_instructions.trim())
+?s.html_instructions
+:(s.instructions
+ ?s.instructions
+ :(s.maneuver
+   ?s.maneuver.replace(/_/g," ")
+   :"Continue straight"));
+
+soc-=(energy/BATTERY_CAPACITY)*100;
+
+html+=`
+
+<tr>
+<td>${i+1}</td>
+<td class="gm-instruction">
+${instructionText}
+
+</td>
+</td>
+<td>${km.toFixed(2)}</td>
+<td>${energy.toFixed(2)}</td>
+<td>${soc.toFixed(1)}</td>
+</tr>
+
+`;
+
+});
+
+html+="</table>";
+
+navTable.innerHTML=html;
+
+}
+
+/* ================= BADGE ================= */
+
+function getBadge(status){
+
+if(status==="Available")
+return `<span class="badge green">Available</span>`;
+
+if(status==="Busy")
+return `<span class="badge red">Busy</span>`;
+
+if(status==="Offline")
+return `<span class="badge grey">Offline</span>`;
+
+return `<span class="badge light">Not Set</span>`;
+}
+
+/* ================= LOAD INFO ================= */
+
+function loadStationInfo(evcs){
+
+const saved=
+JSON.parse(
+localStorage.getItem(
+"savedEVCS_"+evcs.name
+)||"{}"
+);
+
+let html=`
+
+<b>${evcs.name}</b><br>
+${evcs.vicinity}<br><br>
+
+<b>Port-wise Configuration</b><br><br>
+`;
+
+const ports=saved.ports||{};
+
+for(let p in ports){
+
+let data=ports[p];
+
+html+=`
+
+<div class="portCard">
+
+<b>${p}</b><br>
+
+Status → ${getBadge(data.status)}<br>
+Charger → ${data.charger}<br>
+Tariff → ₹${data.tariff} / kWh
+
+</div>
+
+`;
+
+}
+
+stationInfo.innerHTML=html;
+
+}
+/* ===== COLLAPSE FUNCTION ===== */
+
+function togglePanel(header){
+
+const panel =
+header.parentElement;
+
+panel.classList.toggle("collapsed");
+
+const icon =
+header.querySelector(".toggleBtn");
+
+icon.textContent =
+panel.classList.contains("collapsed")
+? "▲" : "▼";
+}
+/* ===== DRAG FUNCTION ===== */
+
+function startDrag(e,panel){
+
+const rect =
+panel.getBoundingClientRect();
+
+const offsetX =
+e.clientX - rect.left;
+
+const offsetY =
+e.clientY - rect.top;
+
+function move(ev){
+
+panel.style.left =
+(ev.clientX - offsetX) + "px";
+
+panel.style.top =
+(ev.clientY - offsetY) + "px";
+}
+
+function stop(){
+
+document.removeEventListener("mousemove",move);
+document.removeEventListener("mouseup",stop);
+}
+
+document.addEventListener("mousemove",move);
+document.addEventListener("mouseup",stop);
+}
+
+</script>
+
+<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBI75kCdx4hQsTpdO4gh3mvF7o5l5Nyqqk&callback=initMap"></script>
+
+</body>
+</html>

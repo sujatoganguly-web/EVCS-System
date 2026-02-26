@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Select Your Charging Station</title>
+
+<style>
+html,body{height:100%;margin:0;font-family:Arial;}
+
+#loginScreen{
+height:100vh;
+display:flex;
+align-items:center;
+justify-content:center;
+background:#f4f4f4;
+}
+
+.loginBox{
+background:#fff;
+padding:20px;
+border-radius:8px;
+box-shadow:0 4px 12px rgba(0,0,0,.3);
+}
+
+#ownerPage{display:none;}
+
+#header{
+background:#1a73e8;
+color:#fff;
+padding:10px;
+font-weight:bold;
+}
+
+#controls{
+padding:6px;
+background:#fff;
+}
+
+#map{
+height:calc(100vh - 100px);
+}
+</style>
+</head>
+
+<body>
+
+<!-- ================= LOGIN ================= -->
+<div id="loginScreen">
+  <div class="loginBox">
+    <h3>Owner Login</h3>
+
+    <input id="username"><br>
+    <input id="password" type="password"><br>
+
+    <button onclick="login()">Login</button>
+
+    <div id="error"></div>
+  </div>
+</div>
+
+<!-- ================= OWNER PAGE ================= -->
+<div id="ownerPage">
+
+  <div id="header">
+    Select Your Charging Station
+  </div>
+
+  <div id="controls">
+    <input id="areaSearch">
+    <button onclick="searchArea()">
+      Find EVCS
+    </button>
+  </div>
+
+  <div id="map"></div>
+
+</div>
+
+<script>
+
+/* ================= LOGIN ================= */
+
+const VALID_USER="ABCD";
+const VALID_PASS="1234";
+
+function login(){
+
+if(username.value===VALID_USER &&
+   password.value===VALID_PASS){
+
+  loginScreen.style.display="none";
+  ownerPage.style.display="block";
+  initMap();
+
+}else{
+
+  error.innerText="Invalid";
+
+}
+
+}
+
+/* ================= MAP INIT ================= */
+
+let map;
+
+function initMap(){
+
+map=new google.maps.Map(
+document.getElementById("map"),
+{zoom:5,center:{lat:22,lng:80}}
+);
+
+/* Autocomplete intact */
+new google.maps.places.Autocomplete(
+areaSearch
+);
+
+}
+
+/* ================= AREA SEARCH ================= */
+
+function searchArea(){
+
+const geocoder=
+new google.maps.Geocoder();
+
+geocoder.geocode(
+{address:areaSearch.value},
+(res,stat)=>{
+
+if(stat!=="OK") return;
+
+const loc=
+res[0].geometry.location;
+
+map.setCenter(loc);
+map.setZoom(13);
+
+/* Fetch EVCS */
+fetchEVCS(loc);
+
+});
+
+}
+
+/* ================= OPTION-D FIX ================= */
+
+function fetchEVCS(location){
+
+/* ---------- OPEN NEW TAB (UNCHANGED) ---------- */
+const tab=window.open(
+"evcs_list.html",
+"_blank"
+);
+
+/* ---------- CLEAR OLD DATA ---------- */
+localStorage.removeItem("evcsData");
+
+/* ---------- PLACES SERVICE ---------- */
+const ps=
+new google.maps.places.PlacesService(map);
+
+ps.nearbySearch({
+
+location,
+radius:10000,
+keyword:"electric vehicle charging station"
+
+},(results,status)=>{
+
+if(status!=="OK") return;
+
+/* ---------- BUILD DATA ---------- */
+const data=[];
+
+results.forEach(p=>{
+
+data.push({
+name:p.name,
+rating:p.rating,
+vicinity:p.vicinity,
+lat:p.geometry.location.lat(),
+lng:p.geometry.location.lng()
+});
+
+});
+
+/* ---------- SAVE NEW DATA ---------- */
+localStorage.setItem(
+"evcsData",
+JSON.stringify(data)
+);
+
+/* NO MANUAL RELOAD NEEDED
+   List page auto-updates */
+
+});
+
+}
+
+</script>
+
+<!-- ================= GOOGLE API ================= -->
+<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBI75kCdx4hQsTpdO4gh3mvF7o5l5Nyqqk&libraries=places"></script>
+
+</body>
+</html>
